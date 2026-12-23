@@ -1,0 +1,168 @@
+# =====================================================================================
+# SolarEdge peak shaving – limit grid import with the home battery
+# https://github.com/Hanzzzie85/solaredge-peakshaving
+#
+# Place this file in /config/packages/ and enable packages ONCE in configuration.yaml
+# (under your EXISTING homeassistant: key):
+#
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Requires the SolarEdge Modbus Multi integration (WillCodeForCats/solaredge-modbus-multi)
+# with "Power Control Options > Storage Control" enabled. Its default entity names are used:
+#   sensor.solaredge_i1_b1_state_of_energy          battery SOC (%)
+#   number.solaredge_i1_storage_discharge_limit     battery discharge limit (W)
+#
+# >>> Search for "ADJUST" and change:
+#     - the two power sensors (house consumption, PV production)
+#     - the maximum discharge power of your battery (5000 W in this file)
+# =====================================================================================
+
+input_boolean:
+  wintermodus_batterij:
+    name: "Piekregeling"
+    icon: mdi:transmission-tower-import
+
+input_number:
+  max_netvermogen:
+    name: "Max netvermogen"
+    min: 0
+    max: 6000
+    step: 100
+    unit_of_measurement: W
+    mode: slider
+    icon: mdi:transmission-tower
+
+  batterij_soc_min:
+    name: "Minimale batterij SOC"
+    min: 5
+    max: 40
+    step: 1
+    unit_of_measurement: "%"
+    mode: slider
+    icon: mdi:battery-alert
+
+sensor:
+  # 1-minute average of the house consumption: smooths out short spikes
+  - platform: statistics
+    name: huisverbruik_gemiddeld_1m
+    unique_id: huisverbruik_gemiddeld_1m
+    entity_id: sensor.solar_house_consumption_w     # ADJUST: house consumption in W
+    state_characteristic: mean
+    max_age:
+      minutes: 1
+
+template:
+  - sensor:
+      # How much the battery has to deliver so the grid stays below "Max netvermogen"
+      - name: "Batterij ontlading berekend"
+        unique_id: batterij_discharge_berekend
+        unit_of_measurement: "W"
+        device_class: power
+        state: >
+          {% set huis = states('sensor.huisverbruik_gemiddeld_1m') | float(0) %}
+          {% set piek = states('input_number.max_netvermogen') | float(0) %}
+          {% set soc = states('sensor.solaredge_i1_b1_state_of_energy') | float(0) %}
+          {% set soc_min = states('input_number.batterij_soc_min') | float(0) %}
+          {% set aan = is_state('input_boolean.wintermodus_batterij', 'on') %}
+          {% set panelen = states('sensor.solar_panel_production_w') | float(0) %}   {# ADJUST: PV production in W #}
+          {% if not aan or soc <= soc_min %}
+            0
+          {% else %}
+            {{ [huis - piek - panelen, 0] | max | round(0) }}
+          {% endif %}
+
+      # Everything in one place for troubleshooting (used by the debug card)
+      - name: "Batterij debug"
+        unique_id: batterij_debug
+        icon: mdi:bug
+        state: "OK"
+        attributes:
+          huisverbruik_gemiddeld_1m: "{{ states('sensor.huisverbruik_gemiddeld_1m') }}"
+          max_netvermogen: "{{ states('input_number.max_netvermogen') }}"
+          soc: "{{ states('sensor.solaredge_i1_b1_state_of_energy') }}"
+          soc_min: "{{ states('input_number.batterij_soc_min') }}"
+          piekregeling: "{{ states('input_boolean.wintermodus_batterij') }}"
+          panelen: "{{ states('sensor.solar_panel_production_w') }}"
+          berekend_verschil: >
+            {{ (states('sensor.huisverbruik_gemiddeld_1m') | float(0))
+               - (states('input_number.max_netvermogen') | float(0))
+               - (states('sensor.solar_panel_production_w') | float(0)) }}
+          gevraagde_ontlading: "{{ states('sensor.batterij_discharge_berekend') }}"
+          solaredge_limit: "{{ states('number.solaredge_i1_storage_discharge_limit') }}"
+
+automation:
+  - alias: "Piekregeling batterij (huisverbruik gestuurd)"
+    id: solaredge_piekregeling_batterij
+    description: >
+      Every 10 s: sets the SolarEdge discharge limit to the calculated value, with a deadband
+      (min. 150 W difference) and at most one change per 60 s, so the inverter is not flooded
+      with Modbus writes. Below the minimum SOC the battery is not discharged.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        seconds: "/10"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.wintermodus_batterij
+        state: "on"
+    actions:
+      - variables:
+          max_ontlading: 5000          # ADJUST: maximum discharge power of your battery (W)
+          drempel: 150                 # deadband in W
+          min_interval: 60             # seconds between two changes
+          gewenst_raw: "{{ states('sensor.batterij_discharge_berekend') | float(0) }}"
+          gewenst: "{{ ([[gewenst_raw, 0] | max, max_ontlading] | min) | round(0) }}"
+          huidig: "{{ states('number.solaredge_i1_storage_discharge_limit') | float(0) | round(0) }}"
+          soc: "{{ states('sensor.solaredge_i1_b1_state_of_energy') | float(0) }}"
+          soc_min: "{{ states('input_number.batterij_soc_min') | float(0) }}"
+          sec_sinds_wijziging: "{{ (now() - states.number.solaredge_i1_storage_discharge_limit.last_changed).total_seconds() }}"
+      - choose:
+          - alias: "Onder minimale SOC: niet ontladen"
+            conditions:
+              - condition: template
+                value_template: "{{ soc < soc_min and huidig > 0 }}"
+            sequence:
+              - action: number.set_value
+                target:
+                  entity_id: number.solaredge_i1_storage_discharge_limit
+                data:
+                  value: 0
+          - alias: "Limiet bijregelen"
+            conditions:
+              - condition: template
+                value_template: >
+                  {{ soc >= soc_min
+                     and sec_sinds_wijziging > min_interval
+                     and ( (gewenst - huidig) | abs >= drempel
+                           or (gewenst == 0 and huidig > 0)
+                           or (gewenst == max_ontlading and huidig != max_ontlading) ) }}
+            sequence:
+              - action: number.set_value
+                target:
+                  entity_id: number.solaredge_i1_storage_discharge_limit
+                data:
+                  value: "{{ gewenst }}"
+
+  - alias: "Piekregeling uit → volle ontlading"
+    id: solaredge_piekregeling_uit_volle_ontlading
+    description: >
+      When peak shaving is switched off (and at Home Assistant start while it is off), the discharge
+      limit goes back to the maximum, so the battery can be used freely again.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.wintermodus_batterij
+        to: "off"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.wintermodus_batterij
+        state: "off"
+    actions:
+      - action: number.set_value
+        target:
+          entity_id: number.solaredge_i1_storage_discharge_limit
+        data:
+          value: 5000                  # ADJUST: maximum discharge power of your battery (W)

@@ -1,0 +1,158 @@
+# Dashboard view "Piekregeling" (sections view)
+# Add it via: dashboard > pencil > "+" (new view) > ⋮ > Edit in YAML > paste this.
+#
+# ADJUST these entities if yours are named differently:
+#   sensor.p1_meter_vermogen                   grid power now (W)             – e.g. HomeWizard P1
+#   sensor.p1_meter_gemiddeld_verbruik         current 15-min average (W)     – HomeWizard P1 (Belgium)
+#   sensor.p1_meter_piekverbruik_huidige_maand peak of the current month (W)  – HomeWizard P1 (Belgium)
+#   sensor.solar_panel_production_w            PV production now (W)
+title: Piekregeling
+path: piekregeling
+icon: mdi:transmission-tower-import
+type: sections
+max_columns: 3
+dense_section_placement: true
+sections:
+  - type: grid
+    column_span: 2
+    cards:
+      - type: heading
+        heading: Piekregeling
+        heading_style: title
+        icon: mdi:transmission-tower-import
+        badges:
+          - type: entity
+            entity: sensor.solaredge_i1_b1_state_of_energy
+            show_state: true
+      - type: tile
+        entity: input_boolean.wintermodus_batterij
+        name: Piekregeling
+        icon_tap_action: {action: toggle}
+        features_position: inline
+        features:
+          - type: toggle
+        grid_options: {columns: 12}
+      - type: markdown
+        text_only: true
+        content: >-
+          {% set kwartier = states('sensor.p1_meter_gemiddeld_verbruik') | float(0) %}
+          {% set max = states('input_number.max_netvermogen') | float(0) %}
+          {% set piek = states('sensor.p1_meter_piekverbruik_huidige_maand') | float(0) %}
+          {% set ontl = states('number.solaredge_i1_storage_discharge_limit') | float(0) %}
+          {% if is_state('input_boolean.wintermodus_batterij','on') %}{% if kwartier > max %}🔴{% elif kwartier > max * 0.85 %}🟠{% else %}🟢{% endif %}
+          Kwartier **{{ kwartier | round(0) }} W** van max **{{ max | round(0) }} W** · maandpiek {{ piek | round(0) }} W · batterij levert **{{ ontl | round(0) }} W**
+          {% else %}⚪ Piekregeling staat uit: de batterij mag vrij ontladen.{% endif %}
+        grid_options: {columns: 12}
+      - type: tile
+        entity: input_number.max_netvermogen
+        name: Max netvermogen
+        icon: mdi:transmission-tower
+        features_position: bottom
+        features:
+          - type: numeric-input
+            style: buttons
+        grid_options: {columns: 6}
+      - type: tile
+        entity: input_number.batterij_soc_min
+        name: Minimale SOC
+        features_position: bottom
+        features:
+          - type: numeric-input
+            style: buttons
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.p1_meter_gemiddeld_verbruik
+        name: Huidig kwartier
+        icon: mdi:timer-outline
+        features_position: bottom
+        features:
+          - {type: bar-gauge, min: 0, max: 5000}
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.p1_meter_piekverbruik_huidige_maand
+        name: Maandpiek
+        features_position: bottom
+        features:
+          - {type: bar-gauge, min: 0, max: 5000}
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.solaredge_i1_b1_state_of_energy
+        name: Batterij
+        features_position: bottom
+        features:
+          - {type: bar-gauge, min: 0, max: 100}
+        grid_options: {columns: 6}
+      - type: tile
+        entity: number.solaredge_i1_storage_discharge_limit
+        name: Ontlaadlimiet nu
+        icon: mdi:battery-arrow-down
+        grid_options: {columns: 6}
+      - type: history-graph
+        title: Netafname vs. grens (6 u)
+        hours_to_show: 6
+        entities:
+          - {entity: sensor.p1_meter_vermogen, name: Net nu}
+          - {entity: sensor.p1_meter_gemiddeld_verbruik, name: Kwartiergemiddelde}
+          - {entity: input_number.max_netvermogen, name: Max netvermogen}
+          - {entity: number.solaredge_i1_storage_discharge_limit, name: Batterij ontlading}
+        grid_options: {columns: full, rows: 5}
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Live
+        heading_style: title
+        icon: mdi:flash
+      - type: tile
+        entity: sensor.p1_meter_vermogen
+        name: Net
+        features_position: bottom
+        features:
+          - {type: trend-graph, hours_to_show: 3}
+        grid_options: {columns: 12}
+      - type: tile
+        entity: sensor.huisverbruik_gemiddeld_1m
+        name: Huisverbruik (1 min)
+        icon: mdi:home-lightning-bolt
+        features_position: bottom
+        features:
+          - {type: trend-graph, hours_to_show: 3}
+        grid_options: {columns: 12}
+      - type: tile
+        entity: sensor.solar_panel_production_w
+        name: Zon nu
+        icon: mdi:solar-power
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.batterij_discharge_berekend
+        name: Gevraagde ontlading
+        icon: mdi:battery-arrow-down-outline
+        grid_options: {columns: 6}
+
+  - type: grid
+    column_span: 3
+    cards:
+      - type: heading
+        heading: Debug
+        heading_style: subtitle
+        icon: mdi:bug
+      - type: markdown
+        content: |
+          | | |
+          |---|---|
+          | 🏠 Huisverbruik (1m) | {{ state_attr('sensor.batterij_debug','huisverbruik_gemiddeld_1m') }} W |
+          | ☀️ PV | {{ state_attr('sensor.batterij_debug','panelen') }} W |
+          | 🧮 Berekend verschil | {{ state_attr('sensor.batterij_debug','berekend_verschil') }} W |
+          | ⚡ Gevraagde ontlading | {{ state_attr('sensor.batterij_debug','gevraagde_ontlading') }} W |
+          | 🔌 SolarEdge-limiet | {{ state_attr('sensor.batterij_debug','solaredge_limit') }} W |
+        grid_options: {columns: 12}
+      - type: tile
+        entity: automation.piekregeling_batterij_huisverbruik_gestuurd
+        name: Piekregeling-automatisering
+        state_content: [state, last_triggered]
+        grid_options: {columns: 6}
+      - type: tile
+        entity: automation.piekregeling_uit_volle_ontlading
+        name: Piekregeling uit → volle ontlading
+        state_content: [state, last_triggered]
+        grid_options: {columns: 6}
